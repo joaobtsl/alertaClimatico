@@ -1,0 +1,281 @@
+#include <Arduino.h>
+#include <ArduinoJson.h>
+#include <HTTPClient.h>
+#include <PubSubClient.h>
+#include <WiFi.h>
+#include <WiFiClient.h>
+#include <WiFiClientSecure.h>
+
+#include "RiskLogic.h"
+#include "config.h"
+
+WiFiClient mqttWifiClient;
+PubSubClient mqttClient(mqttWifiClient);
+
+bool previousAlertActive = false;
+bool latestApiOk = false;
+RiskResult latestRisk;
+unsigned long lastWeatherCheckMs = 0;
+unsigned long lastMqttReconnectAttemptMs = 0;
+unsigned long lastBlinkMs = 0;
+unsigned long lastBeepMs = 0;
+unsigned long buzzerSilencedUntilMs = 0;
+bool ledState = false;
+bool buzzerState = false;
+bool buttonWasPressed = false;
+
+RiskThresholds thresholds = {
+  MODERATE_RAIN_MM,
+  HEAVY_RAIN_MM,
+  HIGH_PRECIPITATION_PROBABILITY,
+  STRONG_WIND_GUST_KMH,
+  CRITICAL_WIND_GUST_KMH
+};
+
+String weatherUrl() {
+  String url = "https://api.open-meteo.com/v1/forecast?latitude=";
+  url += String(LATITUDE, 6);
+  url += "&longitude=";
+  url += String(LONGITUDE, 6);
+  url += "&hourly=weather_code,precipitation,precipitation_probability,wind_gusts_10m";
+  url += "&forecast_hours=";
+  url += String(FORECAST_HOURS);
+  url += "&timezone=";
+  url += TIMEZONE;
+  return url;
+}
+
+void connectWifi() {
+  if (WiFi.status() == WL_CONNECTED) {
+    return;
+  }
+
+  Serial.print("Conectando ao Wi-Fi ");
+  Serial.println(WIFI_SSID);
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+
+  Serial.println();
+  Serial.print("Wi-Fi conectado. IP: ");
+  Serial.println(WiFi.localIP());
+}
+
+bool reconnectMqtt() {
+  if (mqttClient.connected()) {
+    return true;
+  }
+
+  const unsigned long now = millis();
+  if (now - lastMqttReconnectAttemptMs < MQTT_RECONNECT_INTERVAL_MS) {
+    return false;
+  }
+  lastMqttReconnectAttemptMs = now;
+
+  Serial.print("Conectando ao MQTT Ubidots...");
+  const String clientId = String("esp32-storm-") + String((uint32_t)ESP.getEfuseMac(), HEX);
+  const bool connected = mqttClient.connect(clientId.c_str(), UBIDOTS_TOKEN, "");
+
+  if (connected) {
+    Serial.println(" conectado.");
+  } else {
+    Serial.print(" falhou, rc=");
+    Serial.println(mqttClient.state());
+  }
+
+  return connected;
+}
+
+bool fetchForecast(ForecastSample* samples, size_t maxSamples, size_t* sampleCount) {
+  *sampleCount = 0;
+
+  WiFiClientSecure secureClient;
+  secureClient.setInsecure();
+
+  HTTPClient http;
+  const String url = weatherUrl();
+  Serial.print("Consultando Open-Meteo: ");
+  Serial.println(url);
+
+  if (!http.begin(secureClient, url)) {
+    Serial.println("Falha ao iniciar requisicao HTTPS.");
+    return false;
+  }
+
+  const int httpCode = http.GET();
+  if (httpCode != HTTP_CODE_OK) {
+    Serial.print("Falha HTTP: ");
+    Serial.println(httpCode);
+    http.end();
+    return false;
+  }
+
+  JsonDocument doc;
+  const DeserializationError error = deserializeJson(doc, http.getStream());
+  http.end();
+
+  if (error) {
+    Serial.print("Falha ao ler JSON: ");
+    Serial.println(error.c_str());
+    return false;
+  }
+
+  JsonObject hourly = doc["hourly"];
+  JsonArray weatherCodes = hourly["weather_code"];
+  JsonArray precipitation = hourly["precipitation"];
+  JsonArray probabilities = hourly["precipitation_probability"];
+  JsonArray windGusts = hourly["wind_gusts_10m"];
+
+  const size_t available = min(
+    min(weatherCodes.size(), precipitation.size()),
+    min(probabilities.size(), windGusts.size())
+  );
+  const size_t count = min(maxSamples, available);
+
+  for (size_t index = 0; index < count; ++index) {
+    samples[index].weatherCode = weatherCodes[index] | 0;
+    samples[index].precipitationMm = precipitation[index] | 0.0f;
+    samples[index].precipitationProbability = probabilities[index] | 0;
+    samples[index].windGustKmh = windGusts[index] | 0.0f;
+  }
+
+  *sampleCount = count;
+  return count > 0;
+}
+
+void publishToUbidots(const RiskResult& risk, bool apiOk) {
+  if (!reconnectMqtt()) {
+    return;
+  }
+
+  char topic[96];
+  snprintf(topic, sizeof(topic), "/v1.6/devices/%s", DEVICE_LABEL);
+
+  JsonDocument payload;
+  payload["storm_alert"] = risk.stormAlert ? 1 : 0;
+  payload["storm_risk"] = risk.riskLevel;
+  payload["weather_code"] = risk.triggerSample.weatherCode;
+  payload["precipitation_mm"] = risk.triggerSample.precipitationMm;
+  payload["wind_gust_kmh"] = risk.triggerSample.windGustKmh;
+  payload["api_ok"] = apiOk ? 1 : 0;
+  payload["wifi_rssi"] = WiFi.RSSI();
+
+  char buffer[256];
+  const size_t length = serializeJson(payload, buffer, sizeof(buffer));
+  const bool published = mqttClient.publish(topic, buffer, length);
+
+  Serial.print("Publicacao Ubidots ");
+  Serial.println(published ? "OK" : "falhou");
+  Serial.println(buffer);
+}
+
+void updateWeatherAndPublish() {
+  ForecastSample samples[FORECAST_HOURS];
+  size_t sampleCount = 0;
+  latestApiOk = fetchForecast(samples, FORECAST_HOURS, &sampleCount);
+
+  if (latestApiOk) {
+    latestRisk = calculateStormRisk(samples, sampleCount, thresholds, previousAlertActive);
+    previousAlertActive = latestRisk.stormAlert;
+  } else {
+    latestRisk.stormAlert = previousAlertActive;
+    latestRisk.riskLevel = previousAlertActive ? 1 : 0;
+  }
+
+  Serial.print("Regiao: ");
+  Serial.println(REGION_NAME);
+  Serial.print("Risco: ");
+  Serial.print(latestRisk.riskLevel);
+  Serial.print(" | Alerta: ");
+  Serial.println(latestRisk.stormAlert ? "ativo" : "inativo");
+
+  publishToUbidots(latestRisk, latestApiOk);
+}
+
+void handleSilenceButton() {
+  const bool pressed = digitalRead(SILENCE_BUTTON_PIN) == LOW;
+  if (pressed && !buttonWasPressed) {
+    buzzerSilencedUntilMs = millis() + BUZZER_SILENCE_MS;
+    digitalWrite(BUZZER_PIN, LOW);
+    buzzerState = false;
+    Serial.println("Buzzer silenciado temporariamente.");
+  }
+  buttonWasPressed = pressed;
+}
+
+void updateLocalAlert() {
+  const unsigned long now = millis();
+
+  if (latestRisk.riskLevel == 0) {
+    digitalWrite(LED_PIN, LOW);
+    digitalWrite(BUZZER_PIN, LOW);
+    ledState = false;
+    buzzerState = false;
+    return;
+  }
+
+  if (latestRisk.riskLevel == 1) {
+    digitalWrite(LED_PIN, HIGH);
+    digitalWrite(BUZZER_PIN, LOW);
+    ledState = true;
+    buzzerState = false;
+    return;
+  }
+
+  const unsigned long blinkInterval = latestRisk.riskLevel >= 3
+    ? CRITICAL_BLINK_INTERVAL_MS
+    : ALERT_BLINK_INTERVAL_MS;
+
+  if (now - lastBlinkMs >= blinkInterval) {
+    lastBlinkMs = now;
+    ledState = !ledState;
+    digitalWrite(LED_PIN, ledState ? HIGH : LOW);
+  }
+
+  const bool buzzerAllowed = latestRisk.stormAlert && now > buzzerSilencedUntilMs;
+  if (!buzzerAllowed) {
+    digitalWrite(BUZZER_PIN, LOW);
+    buzzerState = false;
+    return;
+  }
+
+  if (now - lastBeepMs >= BUZZER_BEEP_INTERVAL_MS) {
+    lastBeepMs = now;
+    buzzerState = !buzzerState;
+    digitalWrite(BUZZER_PIN, buzzerState ? HIGH : LOW);
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(LED_PIN, OUTPUT);
+  pinMode(BUZZER_PIN, OUTPUT);
+  pinMode(SILENCE_BUTTON_PIN, INPUT_PULLUP);
+
+  latestRisk = RiskResult{0, false, 0, ForecastSample{0, 0.0f, 0, 0.0f}};
+
+  connectWifi();
+  mqttClient.setServer(MQTT_SERVER, MQTT_PORT);
+  mqttClient.setBufferSize(512);
+  updateWeatherAndPublish();
+  lastWeatherCheckMs = millis();
+}
+
+void loop() {
+  connectWifi();
+  reconnectMqtt();
+  mqttClient.loop();
+
+  handleSilenceButton();
+  updateLocalAlert();
+
+  const unsigned long now = millis();
+  if (now - lastWeatherCheckMs >= WEATHER_CHECK_INTERVAL_MS) {
+    lastWeatherCheckMs = now;
+    updateWeatherAndPublish();
+  }
+}
