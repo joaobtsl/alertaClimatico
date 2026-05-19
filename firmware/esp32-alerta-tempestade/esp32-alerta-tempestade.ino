@@ -114,8 +114,10 @@ bool fetchForecast(ForecastSample* samples, size_t maxSamples, size_t* sampleCou
     return false;
   }
 
+  String payload = http.getString();
+
   JsonDocument doc;
-  const DeserializationError error = deserializeJson(doc, http.getStream());
+  const DeserializationError error = deserializeJson(doc, payload);
   http.end();
 
   if (error) {

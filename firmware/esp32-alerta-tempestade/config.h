@@ -2,11 +2,11 @@
 #define CONFIG_H
 
 // Wi-Fi
-static const char* WIFI_SSID = "NOME_DA_REDE";
-static const char* WIFI_PASSWORD = "SENHA_DA_REDE";
+static const char* WIFI_SSID = "Fazenda Penedo";
+static const char* WIFI_PASSWORD = "J25104664";
 
 // Ubidots
-static const char* UBIDOTS_TOKEN = "COLE_SEU_TOKEN_UBIDOTS_AQUI";
+static const char* UBIDOTS_TOKEN = "BBUS-XaaVDvXD0iqQk0uWkrFZ6GmqOU2BIg";
 static const char* DEVICE_LABEL = "esp32-alerta-tempestade";
 static const char* MQTT_SERVER = "industrial.api.ubidots.com";
 static const int MQTT_PORT = 1883;
