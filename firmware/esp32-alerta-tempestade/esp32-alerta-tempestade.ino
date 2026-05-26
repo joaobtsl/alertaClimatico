@@ -17,12 +17,11 @@ bool latestApiOk = false;
 RiskResult latestRisk;
 unsigned long lastWeatherCheckMs = 0;
 unsigned long lastMqttReconnectAttemptMs = 0;
-unsigned long lastBlinkMs = 0;
-unsigned long lastBeepMs = 0;
-unsigned long buzzerSilencedUntilMs = 0;
-bool ledState = false;
-bool buzzerState = false;
-bool buttonWasPressed = false;
+unsigned long lastBoardBlinkMs = 0;
+unsigned long lastButtonChangeMs = 0;
+bool boardLedState = false;
+bool forceButtonWasPressed = false;
+volatile bool activityBlinkEnabled = false;
 
 RiskThresholds thresholds = {
   MODERATE_RAIN_MM,
@@ -43,6 +42,48 @@ String weatherUrl() {
   url += "&timezone=";
   url += TIMEZONE;
   return url;
+}
+
+void activityLedTask(void* parameter) {
+  (void)parameter;
+
+  bool activityLedState = false;
+  for (;;) {
+    if (activityBlinkEnabled) {
+      activityLedState = !activityLedState;
+      digitalWrite(ACTIVITY_LED_PIN, activityLedState ? HIGH : LOW);
+      vTaskDelay(pdMS_TO_TICKS(ACTIVITY_LED_BLINK_INTERVAL_MS));
+      continue;
+    }
+
+    if (activityLedState) {
+      activityLedState = false;
+      digitalWrite(ACTIVITY_LED_PIN, LOW);
+    }
+    vTaskDelay(pdMS_TO_TICKS(50));
+  }
+}
+
+void startActivityBlink() {
+  activityBlinkEnabled = true;
+}
+
+void stopActivityBlink() {
+  activityBlinkEnabled = false;
+  digitalWrite(ACTIVITY_LED_PIN, LOW);
+}
+
+void updateBoardLedHeartbeat() {
+  if (BOARD_LED_PIN == ACTIVITY_LED_PIN && activityBlinkEnabled) {
+    return;
+  }
+
+  const unsigned long now = millis();
+  if (now - lastBoardBlinkMs >= BOARD_LED_BLINK_INTERVAL_MS) {
+    lastBoardBlinkMs = now;
+    boardLedState = !boardLedState;
+    digitalWrite(BOARD_LED_PIN, boardLedState ? HIGH : LOW);
+  }
 }
 
 void connectWifi() {
@@ -176,6 +217,8 @@ void publishToUbidots(const RiskResult& risk, bool apiOk) {
 }
 
 void updateWeatherAndPublish() {
+  startActivityBlink();
+
   ForecastSample samples[FORECAST_HOURS];
   size_t sampleCount = 0;
   latestApiOk = fetchForecast(samples, FORECAST_HOURS, &sampleCount);
@@ -196,69 +239,40 @@ void updateWeatherAndPublish() {
   Serial.println(latestRisk.stormAlert ? "ativo" : "inativo");
 
   publishToUbidots(latestRisk, latestApiOk);
+
+  stopActivityBlink();
 }
 
-void handleSilenceButton() {
-  const bool pressed = digitalRead(SILENCE_BUTTON_PIN) == LOW;
-  if (pressed && !buttonWasPressed) {
-    buzzerSilencedUntilMs = millis() + BUZZER_SILENCE_MS;
-    digitalWrite(BUZZER_PIN, LOW);
-    buzzerState = false;
-    Serial.println("Buzzer silenciado temporariamente.");
-  }
-  buttonWasPressed = pressed;
-}
-
-void updateLocalAlert() {
+bool forceCheckRequested() {
   const unsigned long now = millis();
+  const bool pressed = digitalRead(FORCE_CHECK_BUTTON_PIN) == LOW;
 
-  if (latestRisk.riskLevel == 0) {
-    digitalWrite(LED_PIN, LOW);
-    digitalWrite(BUZZER_PIN, LOW);
-    ledState = false;
-    buzzerState = false;
-    return;
+  if (pressed != forceButtonWasPressed && now - lastButtonChangeMs >= BUTTON_DEBOUNCE_MS) {
+    lastButtonChangeMs = now;
+    forceButtonWasPressed = pressed;
+    return pressed;
   }
 
-  if (latestRisk.riskLevel == 1) {
-    digitalWrite(LED_PIN, HIGH);
-    digitalWrite(BUZZER_PIN, LOW);
-    ledState = true;
-    buzzerState = false;
-    return;
-  }
-
-  const unsigned long blinkInterval = latestRisk.riskLevel >= 3
-    ? CRITICAL_BLINK_INTERVAL_MS
-    : ALERT_BLINK_INTERVAL_MS;
-
-  if (now - lastBlinkMs >= blinkInterval) {
-    lastBlinkMs = now;
-    ledState = !ledState;
-    digitalWrite(LED_PIN, ledState ? HIGH : LOW);
-  }
-
-  const bool buzzerAllowed = latestRisk.stormAlert && now > buzzerSilencedUntilMs;
-  if (!buzzerAllowed) {
-    digitalWrite(BUZZER_PIN, LOW);
-    buzzerState = false;
-    return;
-  }
-
-  if (now - lastBeepMs >= BUZZER_BEEP_INTERVAL_MS) {
-    lastBeepMs = now;
-    buzzerState = !buzzerState;
-    digitalWrite(BUZZER_PIN, buzzerState ? HIGH : LOW);
-  }
+  return false;
 }
 
 void setup() {
   Serial.begin(115200);
-  pinMode(LED_PIN, OUTPUT);
-  pinMode(BUZZER_PIN, OUTPUT);
-  pinMode(SILENCE_BUTTON_PIN, INPUT_PULLUP);
+  pinMode(BOARD_LED_PIN, OUTPUT);
+  pinMode(ACTIVITY_LED_PIN, OUTPUT);
+  pinMode(FORCE_CHECK_BUTTON_PIN, INPUT_PULLUP);
 
   latestRisk = RiskResult{0, false, 0, ForecastSample{0, 0.0f, 0, 0.0f}};
+
+  xTaskCreatePinnedToCore(
+    activityLedTask,
+    "activity-led",
+    1024,
+    nullptr,
+    1,
+    nullptr,
+    0
+  );
 
   connectWifi();
   mqttClient.setServer(MQTT_SERVER, MQTT_PORT);
@@ -268,16 +282,19 @@ void setup() {
 }
 
 void loop() {
+  updateBoardLedHeartbeat();
+
   connectWifi();
   reconnectMqtt();
   mqttClient.loop();
 
-  handleSilenceButton();
-  updateLocalAlert();
-
   const unsigned long now = millis();
-  if (now - lastWeatherCheckMs >= WEATHER_CHECK_INTERVAL_MS) {
-    lastWeatherCheckMs = now;
+  if (forceCheckRequested()) {
+    Serial.println("Consulta forcada pelo botao em G14.");
     updateWeatherAndPublish();
+    lastWeatherCheckMs = millis();
+  } else if (now - lastWeatherCheckMs >= WEATHER_CHECK_INTERVAL_MS) {
+    updateWeatherAndPublish();
+    lastWeatherCheckMs = millis();
   }
 }

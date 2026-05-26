@@ -18,17 +18,20 @@ static const double LONGITUDE = -46.63331;
 static const char* TIMEZONE = "America%2FSao_Paulo";
 
 // Hardware
-static const int LED_PIN = 2;
-static const int BUZZER_PIN = 27;
-static const int SILENCE_BUTTON_PIN = 14;
+#ifndef LED_BUILTIN
+#define LED_BUILTIN 2
+#endif
+
+static const int BOARD_LED_PIN = LED_BUILTIN;
+static const int ACTIVITY_LED_PIN = 2;
+static const int FORCE_CHECK_BUTTON_PIN = 14;
 
 // Intervalos
-static const unsigned long WEATHER_CHECK_INTERVAL_MS = 10UL * 60UL * 1000UL;
+static const unsigned long WEATHER_CHECK_INTERVAL_MS = 15UL * 60UL * 1000UL;
 static const unsigned long MQTT_RECONNECT_INTERVAL_MS = 5000UL;
-static const unsigned long BUZZER_SILENCE_MS = 10UL * 60UL * 1000UL;
-static const unsigned long ALERT_BLINK_INTERVAL_MS = 500UL;
-static const unsigned long CRITICAL_BLINK_INTERVAL_MS = 150UL;
-static const unsigned long BUZZER_BEEP_INTERVAL_MS = 700UL;
+static const unsigned long BOARD_LED_BLINK_INTERVAL_MS = 1000UL;
+static const unsigned long ACTIVITY_LED_BLINK_INTERVAL_MS = 150UL;
+static const unsigned long BUTTON_DEBOUNCE_MS = 50UL;
 
 // Janela de previsao consultada na API.
 static const size_t FORECAST_HOURS = 12;
