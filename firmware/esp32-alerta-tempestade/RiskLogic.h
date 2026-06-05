@@ -3,84 +3,57 @@
 
 #include <stddef.h>
 
-struct ForecastSample {
-  int weatherCode;
-  float precipitationMm;
-  int precipitationProbability;
-  float windGustKmh;
+struct RainSensorSample {
+  int rainRaw;
+  float rainPercent;
+  bool rainDetected;
+  bool sensorOk;
 };
 
 struct RiskThresholds {
-  float moderateRainMm;
-  float heavyRainMm;
-  int highPrecipitationProbability;
-  float strongWindGustKmh;
-  float criticalWindGustKmh;
+  float attentionRainPercent;
+  float alertRainPercent;
+  float criticalRainPercent;
 
   RiskThresholds()
-      : moderateRainMm(2.5f),
-        heavyRainMm(7.5f),
-        highPrecipitationProbability(75),
-        strongWindGustKmh(50.0f),
-        criticalWindGustKmh(70.0f) {}
+      : attentionRainPercent(20.0f),
+        alertRainPercent(50.0f),
+        criticalRainPercent(80.0f) {}
 
-  RiskThresholds(float moderateRain,
-                 float heavyRain,
-                 int highProbability,
-                 float strongGust,
-                 float criticalGust)
-      : moderateRainMm(moderateRain),
-        heavyRainMm(heavyRain),
-        highPrecipitationProbability(highProbability),
-        strongWindGustKmh(strongGust),
-        criticalWindGustKmh(criticalGust) {}
+  RiskThresholds(float attentionRain, float alertRain, float criticalRain)
+      : attentionRainPercent(attentionRain),
+        alertRainPercent(alertRain),
+        criticalRainPercent(criticalRain) {}
 };
 
 struct RiskResult {
   int riskLevel;
   bool stormAlert;
   size_t triggerIndex;
-  ForecastSample triggerSample;
+  RainSensorSample triggerSample;
 };
 
-inline bool isThunderstormCode(int code) {
-  return code == 95 || code == 96 || code == 99;
-}
+inline int riskForSample(const RainSensorSample& sample, const RiskThresholds& thresholds) {
+  if (sample.sensorOk == false) {
+    return 0;
+  }
 
-inline bool isCriticalThunderstormCode(int code) {
-  return code == 96 || code == 99;
-}
-
-inline bool isRainCode(int code) {
-  return (code >= 51 && code <= 67) || (code >= 80 && code <= 82);
-}
-
-inline int riskForSample(const ForecastSample& sample, const RiskThresholds& thresholds) {
-  if (isCriticalThunderstormCode(sample.weatherCode) ||
-      sample.windGustKmh >= thresholds.criticalWindGustKmh ||
-      (isThunderstormCode(sample.weatherCode) && sample.precipitationMm >= thresholds.heavyRainMm)) {
+  if (sample.rainPercent >= thresholds.criticalRainPercent) {
     return 3;
   }
 
-  if (isThunderstormCode(sample.weatherCode) ||
-      sample.precipitationMm >= thresholds.heavyRainMm ||
-      sample.windGustKmh >= thresholds.strongWindGustKmh ||
-      (sample.precipitationProbability >= thresholds.highPrecipitationProbability &&
-       sample.precipitationMm >= thresholds.moderateRainMm)) {
+  if (sample.rainPercent >= thresholds.alertRainPercent) {
     return 2;
   }
 
-  if ((isRainCode(sample.weatherCode) && sample.precipitationMm > 0.0f) ||
-      sample.precipitationMm >= thresholds.moderateRainMm ||
-      sample.precipitationProbability >= 60 ||
-      sample.windGustKmh >= 35.0f) {
+  if (sample.rainDetected || sample.rainPercent >= thresholds.attentionRainPercent) {
     return 1;
   }
 
   return 0;
 }
 
-inline RiskResult calculateStormRisk(const ForecastSample* samples,
+inline RiskResult calculateStormRisk(const RainSensorSample* samples,
                                      size_t count,
                                      const RiskThresholds& thresholds,
                                      bool previousAlertActive) {
@@ -88,7 +61,7 @@ inline RiskResult calculateStormRisk(const ForecastSample* samples,
   result.riskLevel = 0;
   result.stormAlert = false;
   result.triggerIndex = 0;
-  result.triggerSample = ForecastSample{0, 0.0f, 0, 0.0f};
+  result.triggerSample = RainSensorSample{0, 0.0f, false, false};
 
   for (size_t index = 0; index < count; ++index) {
     const int sampleRisk = riskForSample(samples[index], thresholds);

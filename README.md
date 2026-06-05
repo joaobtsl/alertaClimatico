@@ -1,15 +1,15 @@
 # ESP32 Alerta Automatico de Tempestade
 
-Projeto academico de atividade extensionista para monitorar risco de tempestade em uma regiao configurada, enviar dados ao Ubidots e acionar alerta local com LED e buzzer.
+Projeto academico de atividade extensionista para monitorar chuva local com um sensor RDL, enviar dados ao Ubidots e manter um estado de alerta quando o risco for alto.
 
-O ESP32 consulta a API Open-Meteo por Wi-Fi, calcula um nivel de risco e publica as variaveis no Ubidots via MQTT. O Ubidots pode entao disparar notificacoes externas por Events, enquanto o proprio dispositivo avisa localmente quando ha risco.
+O ESP32 le o sensor RDL por entrada analogica e, opcionalmente, pela saida digital do modulo. A intensidade de chuva calculada e usada para definir o nivel de risco e publicar as variaveis no Ubidots via MQTT.
 
 > Uso demonstrativo e educacional. Este projeto nao substitui alertas oficiais da Defesa Civil, INMET, CPTEC/INPE ou autoridades locais.
 
 ## Estrutura
 
 - `firmware/esp32-alerta-tempestade/`: sketch Arduino para ESP32.
-- `firmware/esp32-alerta-tempestade/config.h`: configuracao de Wi-Fi, Ubidots, regiao e pinos.
+- `firmware/esp32-alerta-tempestade/config.h`: configuracao de Wi-Fi, Ubidots, sensor RDL e pinos.
 - `firmware/esp32-alerta-tempestade/RiskLogic.h`: regras de classificacao do risco de tempestade.
 - `tests/risk_logic_test.cpp`: testes locais da regra de risco.
 - `docs/relatorio-academico.md`: texto base para entrega academica.
@@ -17,9 +17,9 @@ O ESP32 consulta a API Open-Meteo por Wi-Fi, calcula um nivel de risco e publica
 ## Materiais
 
 - ESP32 DevKit ou placa compativel.
-- LED com resistor de 220 ohms.
-- Buzzer ativo 3.3 V ou modulo buzzer.
-- Botao push-button para silenciar temporariamente o buzzer.
+- Sensor RDL de chuva com saida analogica.
+- LED de atividade ou heartbeat.
+- Botao push-button para leitura forcada.
 - Jumpers e protoboard.
 - Conta Ubidots.
 
@@ -27,11 +27,12 @@ O ESP32 consulta a API Open-Meteo por Wi-Fi, calcula um nivel de risco e publica
 
 | Componente | Pino ESP32 | Observacao |
 | --- | --- | --- |
-| LED de alerta | GPIO 2 | Usar resistor em serie |
-| Buzzer | GPIO 27 | Buzzer ativo facilita o acionamento |
-| Botao de silencio | GPIO 14 | Liga o pino ao GND; usa `INPUT_PULLUP` |
+| Sensor RDL AO | GPIO 34 | Entrada analogica |
+| Sensor RDL DO | GPIO 26 | Opcional; ativo em LOW por padrao |
+| LED/heartbeat | GPIO 2 | Pode usar o LED embutido |
+| Botao de leitura forcada | GPIO 14 | Liga o pino ao GND; usa `INPUT_PULLUP` |
 
-Os pinos podem ser alterados em `firmware/esp32-alerta-tempestade/config.h`.
+Os pinos podem ser alterados em `firmware/esp32-alerta-tempestade/config.h`. Se a saida digital do RDL nao for usada, defina `RDL_DIGITAL_PIN` como `-1`.
 
 ## Configuracao do Firmware
 
@@ -40,29 +41,30 @@ Os pinos podem ser alterados em `firmware/esp32-alerta-tempestade/config.h`.
    - `WIFI_SSID`
    - `WIFI_PASSWORD`
    - `UBIDOTS_TOKEN`
-3. Ajuste a regiao monitorada:
-   - `REGION_NAME`
-   - `LATITUDE`
-   - `LONGITUDE`
-4. Se necessario, altere pinos e limites de risco.
+3. Ajuste, se necessario:
+   - `RDL_ANALOG_PIN`
+   - `RDL_DIGITAL_PIN`
+   - `RDL_RAW_DRY`
+   - `RDL_RAW_WET`
+   - limites `ATTENTION_RAIN_PERCENT`, `ALERT_RAIN_PERCENT` e `CRITICAL_RAIN_PERCENT`
 
-A regiao padrao do exemplo e Sao Paulo/SP:
+A calibracao padrao considera leitura analogica alta como seco e leitura baixa como molhado:
 
 ```cpp
-static const char* REGION_NAME = "Sao Paulo - SP";
-static const double LATITUDE = -23.55052;
-static const double LONGITUDE = -46.63331;
+static const int RDL_RAW_DRY = 4095;
+static const int RDL_RAW_WET = 0;
 ```
+
+Se o seu modulo tiver comportamento inverso, inverta esses dois valores.
 
 ## Bibliotecas Arduino
 
 Instale pela Arduino IDE:
 
 - ESP32 board package da Espressif.
-- `ArduinoJson` versao 7 ou superior, por Benoit Blanchon.
-- `PubSubClient` por Nick O'Leary.
+- `PubSubClient` por Nick O Leary.
 
-As bibliotecas `WiFi`, `HTTPClient` e `WiFiClientSecure` fazem parte do suporte ESP32 para Arduino.
+As bibliotecas `WiFi` e `WiFiClient` fazem parte do suporte ESP32 para Arduino.
 
 ## Como Executar
 
@@ -75,7 +77,7 @@ As bibliotecas `WiFi`, `HTTPClient` e `WiFiClientSecure` fazem parte do suporte 
 O dispositivo deve mostrar:
 
 - conexao Wi-Fi;
-- chamada para a Open-Meteo;
+- leitura do sensor RDL;
 - nivel de risco calculado;
 - publicacao MQTT no Ubidots.
 
@@ -87,10 +89,10 @@ O dispositivo usa o label definido por `DEVICE_LABEL`, por padrao `esp32-alerta-
 | --- | --- | --- |
 | `storm_alert` | 0 ou 1 | Indica alerta ativo |
 | `storm_risk` | 0 a 3 | 0 normal, 1 atencao, 2 alerta, 3 critico |
-| `weather_code` | numero | Codigo meteorologico WMO retornado pela API |
-| `precipitation_mm` | numero | Precipitacao prevista em mm |
-| `wind_gust_kmh` | numero | Rajada de vento prevista em km/h |
-| `api_ok` | 0 ou 1 | Resultado da ultima consulta a API |
+| `rain_raw` | numero | Leitura analogica bruta do sensor RDL |
+| `rain_percent` | numero | Intensidade de chuva calculada, de 0 a 100 |
+| `rain_detected` | 0 ou 1 | Chuva detectada pelo percentual ou saida digital |
+| `sensor_ok` | 0 ou 1 | Resultado basico da leitura analogica do sensor |
 | `wifi_rssi` | numero | Intensidade do sinal Wi-Fi em dBm |
 
 ## Configuracao no Ubidots
@@ -114,12 +116,12 @@ Telegram e SMS tambem podem ser configurados no Ubidots conforme o plano da cont
 
 ## Criterio de Risco
 
-O firmware avalia as proximas horas de previsao e usa o pior cenario encontrado.
+O firmware usa a intensidade de chuva do sensor RDL.
 
-- `0 - normal`: sem sinais relevantes.
-- `1 - atencao`: chuva moderada, probabilidade elevada ou rajadas moderadas.
-- `2 - alerta`: trovoada, chuva intensa, alta chance de chuva forte ou rajadas fortes.
-- `3 - critico`: trovoada com granizo, rajadas criticas ou trovoada com chuva intensa.
+- `0 - normal`: sem chuva detectada.
+- `1 - atencao`: chuva detectada ou intensidade moderada.
+- `2 - alerta`: intensidade alta de chuva.
+- `3 - critico`: intensidade critica de chuva.
 
 O alerta local e o `storm_alert` entram em modo ativo quando `storm_risk >= 2`. Para evitar oscilacao, se um alerta ja estava ativo ele so desliga depois de uma leitura sem risco (`storm_risk == 0`).
 
@@ -132,11 +134,10 @@ g++ -std=c++17 tests/risk_logic_test.cpp -o /tmp/risk_logic_test
 /tmp/risk_logic_test
 ```
 
-Esses testes nao dependem do ESP32 e validam os principais cenarios: normal, chuva moderada, trovoada, rajada critica e histerese do alerta.
+Esses testes nao dependem do ESP32 e validam os principais cenarios: seco, chuva detectada, chuva moderada, alerta, critico, falha de sensor e histerese do alerta.
 
 ## Referencias
 
-- Open-Meteo: https://open-meteo.com/
 - Ubidots ESP32 MQTT: https://help.ubidots.com/en/articles/748067-connect-an-esp32-devkitc-to-ubidots-over-mqtt
 - Ubidots Events por e-mail: https://help.ubidots.com/en/articles/8550592-events-email-notifications
 - Defesa Civil Alerta: https://www.gov.br/mdr/pt-br/assuntos/protecao-e-defesa-civil/defesa-civil-alerta

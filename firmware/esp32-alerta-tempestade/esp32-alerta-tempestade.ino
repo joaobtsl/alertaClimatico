@@ -1,10 +1,8 @@
 #include <Arduino.h>
-#include <ArduinoJson.h>
-#include <HTTPClient.h>
 #include <PubSubClient.h>
 #include <WiFi.h>
 #include <WiFiClient.h>
-#include <WiFiClientSecure.h>
+#include <stdio.h>
 
 #include "RiskLogic.h"
 #include "config.h"
@@ -13,9 +11,8 @@ WiFiClient mqttWifiClient;
 PubSubClient mqttClient(mqttWifiClient);
 
 bool previousAlertActive = false;
-bool latestApiOk = false;
 RiskResult latestRisk;
-unsigned long lastWeatherCheckMs = 0;
+unsigned long lastSensorReadMs = 0;
 unsigned long lastMqttReconnectAttemptMs = 0;
 unsigned long lastBoardBlinkMs = 0;
 unsigned long lastButtonChangeMs = 0;
@@ -24,24 +21,48 @@ bool forceButtonWasPressed = false;
 volatile bool activityBlinkEnabled = false;
 
 RiskThresholds thresholds = {
-  MODERATE_RAIN_MM,
-  HEAVY_RAIN_MM,
-  HIGH_PRECIPITATION_PROBABILITY,
-  STRONG_WIND_GUST_KMH,
-  CRITICAL_WIND_GUST_KMH
+  ATTENTION_RAIN_PERCENT,
+  ALERT_RAIN_PERCENT,
+  CRITICAL_RAIN_PERCENT
 };
 
-String weatherUrl() {
-  String url = "https://api.open-meteo.com/v1/forecast?latitude=";
-  url += String(LATITUDE, 6);
-  url += "&longitude=";
-  url += String(LONGITUDE, 6);
-  url += "&hourly=weather_code,precipitation,precipitation_probability,wind_gusts_10m";
-  url += "&forecast_hours=";
-  url += String(FORECAST_HOURS);
-  url += "&timezone=";
-  url += TIMEZONE;
-  return url;
+float clampPercent(float value) {
+  if (value < 0.0f) {
+    return 0.0f;
+  }
+  if (value > 100.0f) {
+    return 100.0f;
+  }
+  return value;
+}
+
+float rainPercentFromRaw(int raw) {
+  const float denominator = static_cast<float>(RDL_RAW_WET - RDL_RAW_DRY);
+  if (denominator == 0.0f) {
+    return 0.0f;
+  }
+
+  const float percent = (static_cast<float>(raw - RDL_RAW_DRY) * 100.0f) / denominator;
+  return clampPercent(percent);
+}
+
+bool readRdlDigitalRain() {
+  if (RDL_DIGITAL_PIN < 0) {
+    return false;
+  }
+
+  const int value = digitalRead(RDL_DIGITAL_PIN);
+  return RDL_DIGITAL_ACTIVE_LOW ? value == LOW : value == HIGH;
+}
+
+RainSensorSample readRainSensor() {
+  RainSensorSample sample;
+  sample.rainRaw = analogRead(RDL_ANALOG_PIN);
+  sample.rainPercent = rainPercentFromRaw(sample.rainRaw);
+  sample.sensorOk = sample.rainRaw >= 0 && sample.rainRaw <= RDL_ADC_MAX;
+  sample.rainDetected = sample.sensorOk &&
+                        (sample.rainPercent >= RAIN_DETECTED_PERCENT || readRdlDigitalRain());
+  return sample;
 }
 
 void activityLedTask(void* parameter) {
@@ -131,114 +152,63 @@ bool reconnectMqtt() {
   return connected;
 }
 
-bool fetchForecast(ForecastSample* samples, size_t maxSamples, size_t* sampleCount) {
-  *sampleCount = 0;
-
-  WiFiClientSecure secureClient;
-  secureClient.setInsecure();
-
-  HTTPClient http;
-  const String url = weatherUrl();
-  Serial.print("Consultando Open-Meteo: ");
-  Serial.println(url);
-
-  if (!http.begin(secureClient, url)) {
-    Serial.println("Falha ao iniciar requisicao HTTPS.");
-    return false;
-  }
-
-  const int httpCode = http.GET();
-  if (httpCode != HTTP_CODE_OK) {
-    Serial.print("Falha HTTP: ");
-    Serial.println(httpCode);
-    http.end();
-    return false;
-  }
-
-  String payload = http.getString();
-
-  JsonDocument doc;
-  const DeserializationError error = deserializeJson(doc, payload);
-  http.end();
-
-  if (error) {
-    Serial.print("Falha ao ler JSON: ");
-    Serial.println(error.c_str());
-    return false;
-  }
-
-  JsonObject hourly = doc["hourly"];
-  JsonArray weatherCodes = hourly["weather_code"];
-  JsonArray precipitation = hourly["precipitation"];
-  JsonArray probabilities = hourly["precipitation_probability"];
-  JsonArray windGusts = hourly["wind_gusts_10m"];
-
-  const size_t available = min(
-    min(weatherCodes.size(), precipitation.size()),
-    min(probabilities.size(), windGusts.size())
-  );
-  const size_t count = min(maxSamples, available);
-
-  for (size_t index = 0; index < count; ++index) {
-    samples[index].weatherCode = weatherCodes[index] | 0;
-    samples[index].precipitationMm = precipitation[index] | 0.0f;
-    samples[index].precipitationProbability = probabilities[index] | 0;
-    samples[index].windGustKmh = windGusts[index] | 0.0f;
-  }
-
-  *sampleCount = count;
-  return count > 0;
-}
-
-void publishToUbidots(const RiskResult& risk, bool apiOk) {
-  if (!reconnectMqtt()) {
+void publishToUbidots(const RiskResult& risk) {
+  if (reconnectMqtt() == false) {
     return;
   }
 
   char topic[96];
   snprintf(topic, sizeof(topic), "/v1.6/devices/%s", DEVICE_LABEL);
 
-  JsonDocument payload;
-  payload["storm_alert"] = risk.stormAlert ? 1 : 0;
-  payload["storm_risk"] = risk.riskLevel;
-  payload["weather_code"] = risk.triggerSample.weatherCode;
-  payload["precipitation_mm"] = risk.triggerSample.precipitationMm;
-  payload["wind_gust_kmh"] = risk.triggerSample.windGustKmh;
-  payload["api_ok"] = apiOk ? 1 : 0;
-  payload["wifi_rssi"] = WiFi.RSSI();
-
+  const RainSensorSample& sample = risk.triggerSample;
   char buffer[256];
-  const size_t length = serializeJson(payload, buffer, sizeof(buffer));
-  const bool published = mqttClient.publish(topic, buffer, length);
+  const int length = snprintf(
+    buffer,
+    sizeof(buffer),
+    "{\"storm_alert\":%d,\"storm_risk\":%d,\"rain_raw\":%d,\"rain_percent\":%.1f,\"rain_detected\":%d,\"sensor_ok\":%d,\"wifi_rssi\":%ld}",
+    risk.stormAlert ? 1 : 0,
+    risk.riskLevel,
+    sample.rainRaw,
+    sample.rainPercent,
+    sample.rainDetected ? 1 : 0,
+    sample.sensorOk ? 1 : 0,
+    static_cast<long>(WiFi.RSSI())
+  );
+
+  if (length < 0 || length >= static_cast<int>(sizeof(buffer))) {
+    Serial.println("Payload Ubidots excedeu o buffer.");
+    return;
+  }
+
+  const bool published = mqttClient.publish(topic, buffer, static_cast<unsigned int>(length));
 
   Serial.print("Publicacao Ubidots ");
   Serial.println(published ? "OK" : "falhou");
   Serial.println(buffer);
 }
 
-void updateWeatherAndPublish() {
+void updateRainAndPublish() {
   startActivityBlink();
 
-  ForecastSample samples[FORECAST_HOURS];
-  size_t sampleCount = 0;
-  latestApiOk = fetchForecast(samples, FORECAST_HOURS, &sampleCount);
+  RainSensorSample samples[] = {readRainSensor()};
+  latestRisk = calculateStormRisk(samples, 1, thresholds, previousAlertActive);
+  previousAlertActive = latestRisk.stormAlert;
 
-  if (latestApiOk) {
-    latestRisk = calculateStormRisk(samples, sampleCount, thresholds, previousAlertActive);
-    previousAlertActive = latestRisk.stormAlert;
-  } else {
-    latestRisk.stormAlert = previousAlertActive;
-    latestRisk.riskLevel = previousAlertActive ? 1 : 0;
-  }
-
-  Serial.print("Regiao: ");
-  Serial.println(REGION_NAME);
+  const RainSensorSample& sample = latestRisk.triggerSample;
+  Serial.print("Sensor RDL raw: ");
+  Serial.print(sample.rainRaw);
+  Serial.print(" | chuva: ");
+  Serial.print(sample.rainPercent, 1);
+  Serial.print("% | detectada: ");
+  Serial.print(sample.rainDetected ? "sim" : "nao");
+  Serial.print(" | sensor: ");
+  Serial.println(sample.sensorOk ? "ok" : "falha");
   Serial.print("Risco: ");
   Serial.print(latestRisk.riskLevel);
   Serial.print(" | Alerta: ");
   Serial.println(latestRisk.stormAlert ? "ativo" : "inativo");
 
-  publishToUbidots(latestRisk, latestApiOk);
+  publishToUbidots(latestRisk);
 
   stopActivityBlink();
 }
@@ -261,8 +231,13 @@ void setup() {
   pinMode(BOARD_LED_PIN, OUTPUT);
   pinMode(ACTIVITY_LED_PIN, OUTPUT);
   pinMode(FORCE_CHECK_BUTTON_PIN, INPUT_PULLUP);
+  pinMode(RDL_ANALOG_PIN, INPUT);
+  if (RDL_DIGITAL_PIN >= 0) {
+    pinMode(RDL_DIGITAL_PIN, RDL_DIGITAL_USE_PULLUP ? INPUT_PULLUP : INPUT);
+  }
+  analogReadResolution(12);
 
-  latestRisk = RiskResult{0, false, 0, ForecastSample{0, 0.0f, 0, 0.0f}};
+  latestRisk = RiskResult{0, false, 0, RainSensorSample{0, 0.0f, false, false}};
 
   xTaskCreatePinnedToCore(
     activityLedTask,
@@ -277,8 +252,8 @@ void setup() {
   connectWifi();
   mqttClient.setServer(MQTT_SERVER, MQTT_PORT);
   mqttClient.setBufferSize(512);
-  updateWeatherAndPublish();
-  lastWeatherCheckMs = millis();
+  updateRainAndPublish();
+  lastSensorReadMs = millis();
 }
 
 void loop() {
@@ -290,11 +265,12 @@ void loop() {
 
   const unsigned long now = millis();
   if (forceCheckRequested()) {
-    Serial.println("Consulta forcada pelo botao em G14.");
-    updateWeatherAndPublish();
-    lastWeatherCheckMs = millis();
-  } else if (now - lastWeatherCheckMs >= WEATHER_CHECK_INTERVAL_MS) {
-    updateWeatherAndPublish();
-    lastWeatherCheckMs = millis();
+    Serial.print("Leitura forcada pelo botao no GPIO ");
+    Serial.println(FORCE_CHECK_BUTTON_PIN);
+    updateRainAndPublish();
+    lastSensorReadMs = millis();
+  } else if (now - lastSensorReadMs >= SENSOR_READ_INTERVAL_MS) {
+    updateRainAndPublish();
+    lastSensorReadMs = millis();
   }
 }

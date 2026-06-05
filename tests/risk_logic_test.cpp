@@ -3,53 +3,69 @@
 
 #include "../firmware/esp32-alerta-tempestade/RiskLogic.h"
 
-void testNormalWeather() {
-  ForecastSample samples[] = {{0, 0.0f, 10, 12.0f}};
+void testDrySensorNormal() {
+  RainSensorSample samples[] = {{4095, 0.0f, false, true}};
   RiskResult result = calculateStormRisk(samples, 1, RiskThresholds{}, false);
   assert(result.riskLevel == 0);
-  assert(!result.stormAlert);
+  assert(result.stormAlert == false);
+}
+
+void testDigitalRainAttention() {
+  RainSensorSample samples[] = {{3900, 4.0f, true, true}};
+  RiskResult result = calculateStormRisk(samples, 1, RiskThresholds{}, false);
+  assert(result.riskLevel == 1);
+  assert(result.stormAlert == false);
 }
 
 void testModerateRainAttention() {
-  ForecastSample samples[] = {{61, 2.8f, 65, 20.0f}};
+  RainSensorSample samples[] = {{3000, 27.0f, true, true}};
   RiskResult result = calculateStormRisk(samples, 1, RiskThresholds{}, false);
   assert(result.riskLevel == 1);
-  assert(!result.stormAlert);
+  assert(result.stormAlert == false);
 }
 
-void testThunderstormAlert() {
-  ForecastSample samples[] = {{95, 1.0f, 60, 30.0f}};
+void testHeavyRainAlert() {
+  RainSensorSample samples[] = {{1800, 56.0f, true, true}};
   RiskResult result = calculateStormRisk(samples, 1, RiskThresholds{}, false);
   assert(result.riskLevel == 2);
   assert(result.stormAlert);
 }
 
-void testCriticalWindGust() {
-  ForecastSample samples[] = {{3, 0.0f, 20, 74.0f}};
+void testCriticalRain() {
+  RainSensorSample samples[] = {{500, 88.0f, true, true}};
   RiskResult result = calculateStormRisk(samples, 1, RiskThresholds{}, false);
   assert(result.riskLevel == 3);
   assert(result.stormAlert);
 }
 
+void testSensorFailureDoesNotCreateRisk() {
+  RainSensorSample samples[] = {{0, 100.0f, true, false}};
+  RiskResult result = calculateStormRisk(samples, 1, RiskThresholds{}, false);
+  assert(result.riskLevel == 0);
+  assert(result.stormAlert == false);
+}
+
 void testHysteresisKeepsAlertDuringAttention() {
-  ForecastSample samples[] = {{61, 1.0f, 65, 20.0f}};
+  RainSensorSample samples[] = {{3000, 27.0f, true, true}};
   RiskResult result = calculateStormRisk(samples, 1, RiskThresholds{}, true);
   assert(result.riskLevel == 1);
   assert(result.stormAlert);
 }
 
 void testHysteresisClearsOnNoRisk() {
-  ForecastSample samples[] = {{0, 0.0f, 10, 12.0f}};
+  RainSensorSample samples[] = {{4095, 0.0f, false, true}};
   RiskResult result = calculateStormRisk(samples, 1, RiskThresholds{}, true);
   assert(result.riskLevel == 0);
-  assert(!result.stormAlert);
+  assert(result.stormAlert == false);
 }
 
 int main() {
-  testNormalWeather();
+  testDrySensorNormal();
+  testDigitalRainAttention();
   testModerateRainAttention();
-  testThunderstormAlert();
-  testCriticalWindGust();
+  testHeavyRainAlert();
+  testCriticalRain();
+  testSensorFailureDoesNotCreateRisk();
   testHysteresisKeepsAlertDuringAttention();
   testHysteresisClearsOnNoRisk();
 
