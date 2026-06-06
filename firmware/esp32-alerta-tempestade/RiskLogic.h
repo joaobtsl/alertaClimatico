@@ -3,57 +3,58 @@
 
 #include <stddef.h>
 
-struct RainSensorSample {
-  int rainRaw;
-  float rainPercent;
-  bool rainDetected;
+struct LightSensorSample {
+  int lightRaw;
+  float lightPercent;
+  float darknessPercent;
+  bool darknessDetected;
   bool sensorOk;
 };
 
 struct RiskThresholds {
-  float attentionRainPercent;
-  float alertRainPercent;
-  float criticalRainPercent;
+  float attentionDarknessPercent;
+  float alertDarknessPercent;
+  float criticalDarknessPercent;
 
   RiskThresholds()
-      : attentionRainPercent(20.0f),
-        alertRainPercent(50.0f),
-        criticalRainPercent(80.0f) {}
+      : attentionDarknessPercent(35.0f),
+        alertDarknessPercent(60.0f),
+        criticalDarknessPercent(80.0f) {}
 
-  RiskThresholds(float attentionRain, float alertRain, float criticalRain)
-      : attentionRainPercent(attentionRain),
-        alertRainPercent(alertRain),
-        criticalRainPercent(criticalRain) {}
+  RiskThresholds(float attentionDarkness, float alertDarkness, float criticalDarkness)
+      : attentionDarknessPercent(attentionDarkness),
+        alertDarknessPercent(alertDarkness),
+        criticalDarknessPercent(criticalDarkness) {}
 };
 
 struct RiskResult {
   int riskLevel;
   bool stormAlert;
   size_t triggerIndex;
-  RainSensorSample triggerSample;
+  LightSensorSample triggerSample;
 };
 
-inline int riskForSample(const RainSensorSample& sample, const RiskThresholds& thresholds) {
+inline int riskForSample(const LightSensorSample& sample, const RiskThresholds& thresholds) {
   if (sample.sensorOk == false) {
     return 0;
   }
 
-  if (sample.rainPercent >= thresholds.criticalRainPercent) {
+  if (sample.darknessPercent >= thresholds.criticalDarknessPercent) {
     return 3;
   }
 
-  if (sample.rainPercent >= thresholds.alertRainPercent) {
+  if (sample.darknessPercent >= thresholds.alertDarknessPercent) {
     return 2;
   }
 
-  if (sample.rainDetected || sample.rainPercent >= thresholds.attentionRainPercent) {
+  if (sample.darknessDetected || sample.darknessPercent >= thresholds.attentionDarknessPercent) {
     return 1;
   }
 
   return 0;
 }
 
-inline RiskResult calculateStormRisk(const RainSensorSample* samples,
+inline RiskResult calculateStormRisk(const LightSensorSample* samples,
                                      size_t count,
                                      const RiskThresholds& thresholds,
                                      bool previousAlertActive) {
@@ -61,7 +62,7 @@ inline RiskResult calculateStormRisk(const RainSensorSample* samples,
   result.riskLevel = 0;
   result.stormAlert = false;
   result.triggerIndex = 0;
-  result.triggerSample = RainSensorSample{0, 0.0f, false, false};
+  result.triggerSample = LightSensorSample{0, 0.0f, 100.0f, true, false};
 
   for (size_t index = 0; index < count; ++index) {
     const int sampleRisk = riskForSample(samples[index], thresholds);

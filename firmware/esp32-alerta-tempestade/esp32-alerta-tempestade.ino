@@ -21,9 +21,9 @@ bool forceButtonWasPressed = false;
 volatile bool activityBlinkEnabled = false;
 
 RiskThresholds thresholds = {
-  ATTENTION_RAIN_PERCENT,
-  ALERT_RAIN_PERCENT,
-  CRITICAL_RAIN_PERCENT
+  ATTENTION_DARKNESS_PERCENT,
+  ALERT_DARKNESS_PERCENT,
+  CRITICAL_DARKNESS_PERCENT
 };
 
 float clampPercent(float value) {
@@ -36,32 +36,23 @@ float clampPercent(float value) {
   return value;
 }
 
-float rainPercentFromRaw(int raw) {
-  const float denominator = static_cast<float>(RDL_RAW_WET - RDL_RAW_DRY);
+float lightPercentFromRaw(int raw) {
+  const float denominator = static_cast<float>(LDR_RAW_BRIGHT - LDR_RAW_DARK);
   if (denominator == 0.0f) {
     return 0.0f;
   }
 
-  const float percent = (static_cast<float>(raw - RDL_RAW_DRY) * 100.0f) / denominator;
+  const float percent = (static_cast<float>(raw - LDR_RAW_DARK) * 100.0f) / denominator;
   return clampPercent(percent);
 }
 
-bool readRdlDigitalRain() {
-  if (RDL_DIGITAL_PIN < 0) {
-    return false;
-  }
-
-  const int value = digitalRead(RDL_DIGITAL_PIN);
-  return RDL_DIGITAL_ACTIVE_LOW ? value == LOW : value == HIGH;
-}
-
-RainSensorSample readRainSensor() {
-  RainSensorSample sample;
-  sample.rainRaw = analogRead(RDL_ANALOG_PIN);
-  sample.rainPercent = rainPercentFromRaw(sample.rainRaw);
-  sample.sensorOk = sample.rainRaw >= 0 && sample.rainRaw <= RDL_ADC_MAX;
-  sample.rainDetected = sample.sensorOk &&
-                        (sample.rainPercent >= RAIN_DETECTED_PERCENT || readRdlDigitalRain());
+LightSensorSample readLightSensor() {
+  LightSensorSample sample;
+  sample.lightRaw = analogRead(LDR_ANALOG_PIN);
+  sample.lightPercent = lightPercentFromRaw(sample.lightRaw);
+  sample.darknessPercent = clampPercent(100.0f - sample.lightPercent);
+  sample.sensorOk = sample.lightRaw >= 0 && sample.lightRaw <= LDR_ADC_MAX;
+  sample.darknessDetected = sample.sensorOk && sample.darknessPercent >= DARKNESS_DETECTED_PERCENT;
   return sample;
 }
 
@@ -160,17 +151,18 @@ void publishToUbidots(const RiskResult& risk) {
   char topic[96];
   snprintf(topic, sizeof(topic), "/v1.6/devices/%s", DEVICE_LABEL);
 
-  const RainSensorSample& sample = risk.triggerSample;
-  char buffer[256];
+  const LightSensorSample& sample = risk.triggerSample;
+  char buffer[288];
   const int length = snprintf(
     buffer,
     sizeof(buffer),
-    "{\"storm_alert\":%d,\"storm_risk\":%d,\"rain_raw\":%d,\"rain_percent\":%.1f,\"rain_detected\":%d,\"sensor_ok\":%d,\"wifi_rssi\":%ld}",
+    "{\"storm_alert\":%d,\"storm_risk\":%d,\"light_raw\":%d,\"light_percent\":%.1f,\"darkness_percent\":%.1f,\"darkness_detected\":%d,\"sensor_ok\":%d,\"wifi_rssi\":%ld}",
     risk.stormAlert ? 1 : 0,
     risk.riskLevel,
-    sample.rainRaw,
-    sample.rainPercent,
-    sample.rainDetected ? 1 : 0,
+    sample.lightRaw,
+    sample.lightPercent,
+    sample.darknessPercent,
+    sample.darknessDetected ? 1 : 0,
     sample.sensorOk ? 1 : 0,
     static_cast<long>(WiFi.RSSI())
   );
@@ -187,20 +179,22 @@ void publishToUbidots(const RiskResult& risk) {
   Serial.println(buffer);
 }
 
-void updateRainAndPublish() {
+void updateLightAndPublish() {
   startActivityBlink();
 
-  RainSensorSample samples[] = {readRainSensor()};
+  LightSensorSample samples[] = {readLightSensor()};
   latestRisk = calculateStormRisk(samples, 1, thresholds, previousAlertActive);
   previousAlertActive = latestRisk.stormAlert;
 
-  const RainSensorSample& sample = latestRisk.triggerSample;
-  Serial.print("Sensor RDL raw: ");
-  Serial.print(sample.rainRaw);
-  Serial.print(" | chuva: ");
-  Serial.print(sample.rainPercent, 1);
-  Serial.print("% | detectada: ");
-  Serial.print(sample.rainDetected ? "sim" : "nao");
+  const LightSensorSample& sample = latestRisk.triggerSample;
+  Serial.print("Sensor LDR raw: ");
+  Serial.print(sample.lightRaw);
+  Serial.print(" | luz: ");
+  Serial.print(sample.lightPercent, 1);
+  Serial.print("% | escuridao: ");
+  Serial.print(sample.darknessPercent, 1);
+  Serial.print("% | escurecimento: ");
+  Serial.print(sample.darknessDetected ? "sim" : "nao");
   Serial.print(" | sensor: ");
   Serial.println(sample.sensorOk ? "ok" : "falha");
   Serial.print("Risco: ");
@@ -231,13 +225,10 @@ void setup() {
   pinMode(BOARD_LED_PIN, OUTPUT);
   pinMode(ACTIVITY_LED_PIN, OUTPUT);
   pinMode(FORCE_CHECK_BUTTON_PIN, INPUT_PULLUP);
-  pinMode(RDL_ANALOG_PIN, INPUT);
-  if (RDL_DIGITAL_PIN >= 0) {
-    pinMode(RDL_DIGITAL_PIN, RDL_DIGITAL_USE_PULLUP ? INPUT_PULLUP : INPUT);
-  }
+  pinMode(LDR_ANALOG_PIN, INPUT);
   analogReadResolution(12);
 
-  latestRisk = RiskResult{0, false, 0, RainSensorSample{0, 0.0f, false, false}};
+  latestRisk = RiskResult{0, false, 0, LightSensorSample{0, 0.0f, 100.0f, true, false}};
 
   xTaskCreatePinnedToCore(
     activityLedTask,
@@ -252,7 +243,7 @@ void setup() {
   connectWifi();
   mqttClient.setServer(MQTT_SERVER, MQTT_PORT);
   mqttClient.setBufferSize(512);
-  updateRainAndPublish();
+  updateLightAndPublish();
   lastSensorReadMs = millis();
 }
 
@@ -267,10 +258,10 @@ void loop() {
   if (forceCheckRequested()) {
     Serial.print("Leitura forcada pelo botao no GPIO ");
     Serial.println(FORCE_CHECK_BUTTON_PIN);
-    updateRainAndPublish();
+    updateLightAndPublish();
     lastSensorReadMs = millis();
   } else if (now - lastSensorReadMs >= SENSOR_READ_INTERVAL_MS) {
-    updateRainAndPublish();
+    updateLightAndPublish();
     lastSensorReadMs = millis();
   }
 }

@@ -1,15 +1,15 @@
 # ESP32 Alerta Automatico de Tempestade
 
-Projeto academico de atividade extensionista para monitorar chuva local com um sensor RDL, enviar dados ao Ubidots e manter um estado de alerta quando o risco for alto.
+Projeto academico de atividade extensionista para monitorar escurecimento local com um LDR, enviar dados ao Ubidots e manter um estado de alerta quando o risco for alto.
 
-O ESP32 le o sensor RDL por entrada analogica e, opcionalmente, pela saida digital do modulo. A intensidade de chuva calculada e usada para definir o nivel de risco e publicar as variaveis no Ubidots via MQTT.
+O ESP32 le um LDR simples de duas pernas por entrada analogica. A luminosidade local e usada como sinal climatico indireto: muita luz indica condicao normal, enquanto queda forte de luminosidade pode indicar nuvens densas, tempestade se aproximando ou outro escurecimento ambiental relevante.
 
 > Uso demonstrativo e educacional. Este projeto nao substitui alertas oficiais da Defesa Civil, INMET, CPTEC/INPE ou autoridades locais.
 
 ## Estrutura
 
 - `firmware/esp32-alerta-tempestade/`: sketch Arduino para ESP32.
-- `firmware/esp32-alerta-tempestade/config.h`: configuracao de Wi-Fi, Ubidots, sensor RDL e pinos.
+- `firmware/esp32-alerta-tempestade/config.h`: configuracao de Wi-Fi, Ubidots, LDR e pinos.
 - `firmware/esp32-alerta-tempestade/RiskLogic.h`: regras de classificacao do risco de tempestade.
 - `tests/risk_logic_test.cpp`: testes locais da regra de risco.
 - `docs/relatorio-academico.md`: texto base para entrega academica.
@@ -17,7 +17,8 @@ O ESP32 le o sensor RDL por entrada analogica e, opcionalmente, pela saida digit
 ## Materiais
 
 - ESP32 DevKit ou placa compativel.
-- Sensor RDL de chuva com saida analogica.
+- LDR simples de duas pernas.
+- Resistor de 10k ohms para divisor de tensao.
 - LED de atividade ou heartbeat.
 - Botao push-button para leitura forcada.
 - Jumpers e protoboard.
@@ -27,12 +28,18 @@ O ESP32 le o sensor RDL por entrada analogica e, opcionalmente, pela saida digit
 
 | Componente | Pino ESP32 | Observacao |
 | --- | --- | --- |
-| Sensor RDL AO | GPIO 34 | Entrada analogica |
-| Sensor RDL DO | GPIO 26 | Opcional; ativo em LOW por padrao |
+| LDR | GPIO 34 | Ponto central do divisor de tensao |
+| Resistor 10k | GND | Entre GPIO34 e GND |
 | LED/heartbeat | GPIO 2 | Pode usar o LED embutido |
 | Botao de leitura forcada | GPIO 14 | Liga o pino ao GND; usa `INPUT_PULLUP` |
 
-Os pinos podem ser alterados em `firmware/esp32-alerta-tempestade/config.h`. Se a saida digital do RDL nao for usada, defina `RDL_DIGITAL_PIN` como `-1`.
+Ligacao do sensor:
+
+```text
+3V3 -> LDR -> GPIO34 -> resistor 10k -> GND
+```
+
+Com essa ligacao, mais luz tende a gerar leitura analogica maior no GPIO34, e mais escuridao tende a gerar leitura menor.
 
 ## Configuracao do Firmware
 
@@ -42,20 +49,19 @@ Os pinos podem ser alterados em `firmware/esp32-alerta-tempestade/config.h`. Se 
    - `WIFI_PASSWORD`
    - `UBIDOTS_TOKEN`
 3. Ajuste, se necessario:
-   - `RDL_ANALOG_PIN`
-   - `RDL_DIGITAL_PIN`
-   - `RDL_RAW_DRY`
-   - `RDL_RAW_WET`
-   - limites `ATTENTION_RAIN_PERCENT`, `ALERT_RAIN_PERCENT` e `CRITICAL_RAIN_PERCENT`
+   - `LDR_ANALOG_PIN`
+   - `LDR_RAW_DARK`
+   - `LDR_RAW_BRIGHT`
+   - limites `ATTENTION_DARKNESS_PERCENT`, `ALERT_DARKNESS_PERCENT` e `CRITICAL_DARKNESS_PERCENT`
 
-A calibracao padrao considera leitura analogica alta como seco e leitura baixa como molhado:
+A calibracao padrao considera leitura analogica baixa como escuro e leitura alta como claro:
 
 ```cpp
-static const int RDL_RAW_DRY = 4095;
-static const int RDL_RAW_WET = 0;
+static const int LDR_RAW_DARK = 0;
+static const int LDR_RAW_BRIGHT = 4095;
 ```
 
-Se o seu modulo tiver comportamento inverso, inverta esses dois valores.
+Se a sua montagem ou calibracao tiver comportamento inverso, inverta esses dois valores.
 
 ## Bibliotecas Arduino
 
@@ -77,7 +83,8 @@ As bibliotecas `WiFi` e `WiFiClient` fazem parte do suporte ESP32 para Arduino.
 O dispositivo deve mostrar:
 
 - conexao Wi-Fi;
-- leitura do sensor RDL;
+- leitura analogica do LDR;
+- luminosidade e percentual de escuridao;
 - nivel de risco calculado;
 - publicacao MQTT no Ubidots.
 
@@ -89,9 +96,10 @@ O dispositivo usa o label definido por `DEVICE_LABEL`, por padrao `esp32-alerta-
 | --- | --- | --- |
 | `storm_alert` | 0 ou 1 | Indica alerta ativo |
 | `storm_risk` | 0 a 3 | 0 normal, 1 atencao, 2 alerta, 3 critico |
-| `rain_raw` | numero | Leitura analogica bruta do sensor RDL |
-| `rain_percent` | numero | Intensidade de chuva calculada, de 0 a 100 |
-| `rain_detected` | 0 ou 1 | Chuva detectada pelo percentual ou saida digital |
+| `light_raw` | numero | Leitura analogica bruta do LDR |
+| `light_percent` | numero | Luminosidade calculada, de 0 a 100 |
+| `darkness_percent` | numero | Escuridao calculada, de 0 a 100 |
+| `darkness_detected` | 0 ou 1 | Indica escurecimento acima do limite configurado |
 | `sensor_ok` | 0 ou 1 | Resultado basico da leitura analogica do sensor |
 | `wifi_rssi` | numero | Intensidade do sinal Wi-Fi em dBm |
 
@@ -116,12 +124,12 @@ Telegram e SMS tambem podem ser configurados no Ubidots conforme o plano da cont
 
 ## Criterio de Risco
 
-O firmware usa a intensidade de chuva do sensor RDL.
+O firmware usa o percentual de escuridao calculado a partir do LDR.
 
-- `0 - normal`: sem chuva detectada.
-- `1 - atencao`: chuva detectada ou intensidade moderada.
-- `2 - alerta`: intensidade alta de chuva.
-- `3 - critico`: intensidade critica de chuva.
+- `0 - normal`: muita luz ou nenhum escurecimento relevante.
+- `1 - atencao`: pouca luz ou escurecimento moderado.
+- `2 - alerta`: ambiente escuro.
+- `3 - critico`: ambiente muito escuro.
 
 O alerta local e o `storm_alert` entram em modo ativo quando `storm_risk >= 2`. Para evitar oscilacao, se um alerta ja estava ativo ele so desliga depois de uma leitura sem risco (`storm_risk == 0`).
 
@@ -134,7 +142,7 @@ g++ -std=c++17 tests/risk_logic_test.cpp -o /tmp/risk_logic_test
 /tmp/risk_logic_test
 ```
 
-Esses testes nao dependem do ESP32 e validam os principais cenarios: seco, chuva detectada, chuva moderada, alerta, critico, falha de sensor e histerese do alerta.
+Esses testes nao dependem do ESP32 e validam os principais cenarios: muita luz, escurecimento, escuro, muito escuro, falha de sensor e histerese do alerta.
 
 ## Referencias
 

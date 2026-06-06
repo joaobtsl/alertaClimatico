@@ -11,15 +11,12 @@ static const char* DEVICE_LABEL = "esp32-alerta-tempestade";
 static const char* MQTT_SERVER = "industrial.api.ubidots.com";
 static const int MQTT_PORT = 1883;
 
-// Sensor RDL
-static const int RDL_ANALOG_PIN = 34;
-static const int RDL_DIGITAL_PIN = 26;
-static const bool RDL_DIGITAL_ACTIVE_LOW = true;
-static const bool RDL_DIGITAL_USE_PULLUP = true;
-static const int RDL_ADC_MAX = 4095;
-static const int RDL_RAW_DRY = 4095;
-static const int RDL_RAW_WET = 0;
-static const float RAIN_DETECTED_PERCENT = 5.0f;
+// Sensor LDR em divisor de tensao: 3V3 -> LDR -> GPIO34 -> resistor 10k -> GND.
+static const int LDR_ANALOG_PIN = 34;
+static const int LDR_ADC_MAX = 4095;
+static const int LDR_RAW_DARK = 0;
+static const int LDR_RAW_BRIGHT = 4095;
+static const float DARKNESS_DETECTED_PERCENT = 35.0f;
 
 // Hardware
 #ifndef LED_BUILTIN
@@ -37,9 +34,9 @@ static const unsigned long BOARD_LED_BLINK_INTERVAL_MS = 1000UL;
 static const unsigned long ACTIVITY_LED_BLINK_INTERVAL_MS = 150UL;
 static const unsigned long BUTTON_DEBOUNCE_MS = 50UL;
 
-// Limites de risco por intensidade de chuva do sensor RDL.
-static const float ATTENTION_RAIN_PERCENT = 20.0f;
-static const float ALERT_RAIN_PERCENT = 50.0f;
-static const float CRITICAL_RAIN_PERCENT = 80.0f;
+// Limites de risco por escurecimento local medido pelo LDR.
+static const float ATTENTION_DARKNESS_PERCENT = 35.0f;
+static const float ALERT_DARKNESS_PERCENT = 60.0f;
+static const float CRITICAL_DARKNESS_PERCENT = 80.0f;
 
 #endif
