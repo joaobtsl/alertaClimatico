@@ -28,7 +28,7 @@ static const int ACTIVITY_LED_PIN = 2;
 static const int FORCE_CHECK_BUTTON_PIN = 14;
 
 // Intervalos
-static const unsigned long SENSOR_READ_INTERVAL_MS = 15UL * 60UL * 1000UL;
+static const unsigned long SENSOR_READ_INTERVAL_MS = 10UL * 1000UL;
 static const unsigned long MQTT_RECONNECT_INTERVAL_MS = 5000UL;
 static const unsigned long BOARD_LED_BLINK_INTERVAL_MS = 1000UL;
 static const unsigned long ACTIVITY_LED_BLINK_INTERVAL_MS = 150UL;
